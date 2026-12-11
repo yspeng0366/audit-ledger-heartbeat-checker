@@ -1,0 +1,4 @@
+# Example configuration for audit-ledger-heartbeat-checker.
+# Values are in seconds.
+yellow_seconds: 300  # 5 minutes (default)
+red_seconds: 900     # 15 minutes (default)
