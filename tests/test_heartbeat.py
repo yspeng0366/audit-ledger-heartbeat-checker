@@ -252,5 +252,119 @@ class TestHeartbeat(unittest.TestCase):
         s = summarize(result)
         self.assertEqual(s, "empty ledger: 0 tasks, no verdict")
 
+    # ------------------------------------------------------------------- #
+    # r1 review fixes: shared-input validation, huge ints, boundaries
+    # ------------------------------------------------------------------- #
+    def test_empty_ledger_rejects_bad_now_ts(self):
+        import math
+        for bad in (math.nan, math.inf, -1, "x", True, None):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                grade_ledger([], bad)
+
+    def test_empty_ledger_rejects_bad_config(self):
+        with self.assertRaises(ValueError):
+            grade_ledger([], self.now, {"yellow_seconds": 0})
+        with self.assertRaises(ValueError):
+            grade_ledger([], self.now, {"yellow_seconds": 900, "red_seconds": 300})
+
+    def test_nonempty_ledger_rejects_bad_now_ts(self):
+        import math
+        for bad in ("x", True, math.nan, math.inf, -5):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                grade_ledger([self._base_entry()], bad)
+
+    def test_huge_int_timestamp(self):
+        with self.assertRaises(ValueError):
+            grade_entry(self._base_entry(claimed_ts=10 ** 1000), self.now)
+        with self.assertRaises(ValueError):
+            grade_entry(self._base_entry(), 10 ** 1000)
+
+    def test_just_below_boundaries(self):
+        self.assertEqual(
+            grade_entry(self._base_entry(last_heartbeat_ts=self.now - 299.9), self.now)["grade"], "ok")
+        self.assertEqual(
+            grade_entry(self._base_entry(last_heartbeat_ts=self.now - 899.9), self.now)["grade"], "yellow")
+
+    def test_deadline_equal_now_is_not_black(self):
+        e = self._base_entry(last_heartbeat_ts=self.now - 100, deadline_ts=self.now)
+        self.assertEqual(grade_entry(e, self.now)["grade"], "ok")
+
+    def test_deadline_just_passed_is_black(self):
+        e = self._base_entry(last_heartbeat_ts=self.now - 100, deadline_ts=self.now - 1)
+        self.assertEqual(grade_entry(e, self.now)["grade"], "black")
+
+    def test_future_deadline_grades_by_staleness(self):
+        e = self._base_entry(last_heartbeat_ts=self.now - 400, deadline_ts=self.now + 3600)
+        self.assertEqual(grade_entry(e, self.now)["grade"], "yellow")
+
+    def test_missing_required_fields(self):
+        import math
+        for missing in ("claimed_ts", "last_heartbeat_ts", "ever_progressed"):
+            entry = self._base_entry()
+            del entry[missing]
+            with self.assertRaises(ValueError, msg=missing):
+                grade_entry(entry, self.now)
+
+    def test_bad_heartbeat_and_deadline_values(self):
+        import math
+        for bad in (math.nan, math.inf, -math.inf, -1, True, "x"):
+            with self.assertRaises(ValueError, msg=f"heartbeat {bad!r}"):
+                grade_entry(self._base_entry(last_heartbeat_ts=bad), self.now)
+            with self.assertRaises(ValueError, msg=f"deadline {bad!r}"):
+                grade_entry(self._base_entry(deadline_ts=bad), self.now)
+
+    def test_config_zero_float_equal_and_single_field(self):
+        with self.assertRaises(ValueError):
+            config_from_dict({"yellow_seconds": 0})
+        with self.assertRaises(ValueError):
+            config_from_dict({"yellow_seconds": 100.5})
+        with self.assertRaises(ValueError):
+            config_from_dict({"yellow_seconds": 300, "red_seconds": 300})
+        cfg = config_from_dict({"yellow_seconds": 100})
+        self.assertEqual(cfg, {"yellow_seconds": 100, "red_seconds": 900})
+        cfg = config_from_dict({"red_seconds": 2000})
+        self.assertEqual(cfg, {"yellow_seconds": 300, "red_seconds": 2000})
+
+    def test_custom_thresholds_change_grading(self):
+        cfg = {"yellow_seconds": 100, "red_seconds": 200}
+        e = self._base_entry(last_heartbeat_ts=self.now - 150)
+        self.assertEqual(grade_entry(e, self.now, cfg)["grade"], "yellow")
+        self.assertEqual(grade_entry(e, self.now)["grade"], "ok")
+
+    def test_yellow_beats_ok_in_verdict(self):
+        entries = [
+            self._base_entry(task_id="a", last_heartbeat_ts=self.now - 50),
+            self._base_entry(task_id="b", last_heartbeat_ts=self.now - 400),
+        ]
+        result = grade_ledger(entries, self.now)
+        self.assertEqual(result["verdict"], "yellow")
+        self.assertEqual(result["counts"], {"ok": 1, "yellow": 1, "red": 0, "black": 0})
+
+    def test_empty_ledger_counts_and_note(self):
+        result = grade_ledger([], self.now)
+        self.assertEqual(result["counts"], {"ok": 0, "yellow": 0, "red": 0, "black": 0})
+        self.assertEqual(result["note"], "empty ledger is not success")
+        self.assertEqual(result["total"], 0)
+
+    def test_staleness_seconds_truncates(self):
+        e = self._base_entry(last_heartbeat_ts=self.now - 400.9)
+        self.assertEqual(grade_entry(e, self.now)["staleness_seconds"], 400)
+
+    def test_heartbeat_before_claim_is_allowed(self):
+        # Documented convention: a heartbeat may predate a re-claim.
+        e = self._base_entry(claimed_ts=self.now - 100, last_heartbeat_ts=self.now - 900)
+        self.assertEqual(grade_entry(e, self.now)["grade"], "red")
+
+    def test_unhashable_task_id_in_ledger(self):
+        # r2 fix: must raise ValueError, not TypeError from the set lookup.
+        with self.assertRaises(ValueError):
+            grade_ledger([self._base_entry(task_id=["t1"])], self.now)
+        with self.assertRaises(ValueError):
+            grade_ledger([self._base_entry(task_id={"t": 1})], self.now)
+
+    def test_non_mapping_entry_in_ledger(self):
+        with self.assertRaises(ValueError):
+            grade_ledger(["not-a-mapping"], self.now)
+
 if __name__ == "__main__":
     unittest.main()

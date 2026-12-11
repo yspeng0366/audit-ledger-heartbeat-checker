@@ -6,14 +6,20 @@ The module provides:
 - `grade_entry`: grade a single ledger entry.
 - `grade_ledger`: grade an entire list of entries, produce summary counts
   and an overall verdict.
-- `summarize`: one‑line human readable summary of `grade_ledger` output.
+- `summarize`: one-line human readable summary of `grade_ledger` output.
 - `config_from_dict`: validate and normalize a configuration mapping.
 
 Grading precedence:
-    black (deadline missed) > red (stale ≥ red_seconds) > yellow (stale ≥ yellow_seconds) > ok.
+    black (deadline missed) > red (stale >= red_seconds) > yellow (stale >= yellow_seconds) > ok.
 
 Empty ledger rule:
     An empty ledger yields verdict `'empty'` and a note `'empty ledger is not success'`.
+
+Ordering convention:
+    `last_heartbeat_ts` may be earlier than `claimed_ts` (for example the
+    task was re-claimed after its last heartbeat); no ordering is enforced
+    between the two timestamps. Staleness uses the last heartbeat when one
+    exists, otherwise the claim time (never the maximum of the two).
 
 All functions are pure: they never perform I/O, network, subprocesses,
 `eval`/`exec`, or use the current time.  The caller must provide `now_ts`
@@ -97,10 +103,15 @@ def _require_number(name: str, value: Any, allow_none: bool = False) -> None:
         return
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a number")
-    if not math.isfinite(value):
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        # Huge ints (e.g. 10**1000) cannot be converted to float.
+        raise ValueError(f"{name} is out of the supported range")
+    if not finite:
         raise ValueError(f"{name} must be a finite number")
     if value < 0:
-        raise ValueError(f"{name} must be non‑negative")
+        raise ValueError(f"{name} must be non-negative")
 
 def _validate_entry(entry: Mapping[str, Any], now_ts: float) -> None:
     # task_id
@@ -108,7 +119,7 @@ def _validate_entry(entry: Mapping[str, Any], now_ts: float) -> None:
         raise ValueError("entry missing required field: task_id")
     task_id = entry["task_id"]
     if not isinstance(task_id, str) or not task_id:
-        raise ValueError("task_id must be a non‑empty string")
+        raise ValueError("task_id must be a non-empty string")
 
     # claimed_ts
     if "claimed_ts" not in entry:
@@ -140,7 +151,7 @@ def _validate_entry(entry: Mapping[str, Any], now_ts: float) -> None:
         if deadline is not None:
             if deadline < claimed_ts:
                 raise ValueError("deadline_ts cannot be earlier than claimed_ts")
-            # deadline can be in the past (that triggers black grade) – no further check
+            # deadline can be in the past (that triggers black grade) - no further check
 
 # --------------------------------------------------------------------------- #
 # Core grading logic
@@ -224,10 +235,16 @@ def grade_ledger(
     Returns a dict with:
         - verdict: 'ok', 'yellow', 'red', 'black', or 'empty'
         - counts: mapping of grade -> count (includes 'ok')
-        - entries: list of per‑entry grading results
+        - entries: list of per-entry grading results
         - total: total number of entries
         - note: present only when ledger is empty
     """
+    # Validate shared inputs first so empty and non-empty ledgers follow
+    # the same interface contract (an empty ledger with a bad now_ts or
+    # config must fail, not silently report 'empty').
+    _require_number("now_ts", now_ts)
+    config_from_dict(config or {})
+
     if not entries:
         return {
             "verdict": "empty",
@@ -237,13 +254,19 @@ def grade_ledger(
             "note": "empty ledger is not success",
         }
 
-    # Duplicate detection (validate each entry first so a missing task_id
-    # reports as a missing field, not as a duplicate of None).
+    # Duplicate detection (grade_entry validates each entry, including
+    # task_id presence, so a missing task_id reports as a missing field,
+    # not as a duplicate of None).
     seen = set()
     graded: List[GradedEntry] = []
     for entry in entries:
-        _validate_entry(entry, now_ts)
+        if not isinstance(entry, Mapping):
+            raise ValueError("each ledger entry must be a mapping")
         task_id = entry.get("task_id")
+        # Check hashability/type before any set operation: an unhashable
+        # task_id (list/dict) must raise ValueError, not TypeError.
+        if not isinstance(task_id, str) or not task_id:
+            raise ValueError("task_id must be a non-empty string")
         if task_id in seen:
             raise ValueError(f"duplicate task_id found: {task_id}")
         seen.add(task_id)
@@ -273,7 +296,7 @@ def grade_ledger(
 
 def summarize(result: LedgerResult) -> str:
     """
-    Produce a one‑line human readable summary of a ledger result.
+    Produce a one-line human readable summary of a ledger result.
 
     Example:
         '3 ok, 2 yellow, 1 red, 0 black of 6 tasks (verdict: red)'

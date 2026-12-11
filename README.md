@@ -1,37 +1,37 @@
-# audit‑ledger‑heartbeat‑checker
+# audit-ledger-heartbeat-checker
 
-A **pure‑function**, offline utility for grading a snapshot of a delegation/audit
+A **pure-function**, offline utility for grading a snapshot of a delegation/audit
 ledger based on heartbeat staleness.  It does **not** poll, send reminders,
-or run any network activity – simply call the provided functions with a list
+or run any network activity - simply call the provided functions with a list
 of entries and the current epoch timestamp.
 
 ## What it is **not**
 
 * Not a live watchdog that continuously monitors heartbeats.
 * Not a reminder system that sends emails, Slack messages, or other alerts.
-* Not a background daemon – you invoke the functions manually with the data
+* Not a background daemon - you invoke the functions manually with the data
   you already have.
 
 ## Ledger entry fields
 
 | Field            | Type                           | Required? | Description |
 |------------------|--------------------------------|-----------|-------------|
-| `task_id`        | `str` (non‑empty)              | Yes       | Unique identifier of the task. |
+| `task_id`        | `str` (non-empty)              | Yes       | Unique identifier of the task. |
 | `claimed_ts`     | `int`/`float` (epoch seconds) | Yes       | When the task was claimed. |
 | `last_heartbeat_ts` | `int`/`float` or `None`    | Yes       | Timestamp of the last heartbeat, or `None` if never received. |
 | `ever_progressed`| `bool`                         | Yes       | `True` if the task ever made progress, otherwise `False`. |
 | `deadline_ts`    | `int`/`float` or `None`        | No (optional) | Absolute deadline; if the current time passes this, the task is graded **black** regardless of heartbeat. |
 
 All timestamps are **epoch seconds** (as used by `time.time()`).  The caller must
-supply `now_ts` – the function never calls the clock internally.
+supply `now_ts` - the function never calls the clock internally.
 
 ## Grading table (default thresholds)
 
 | Grade   | Condition                                                                                              |
 |---------|--------------------------------------------------------------------------------------------------------|
 | **black** | `deadline_ts` is present **and** `now_ts` > `deadline_ts`.                                            |
-| **red**   | Staleness (seconds) `≥` `red_seconds` (default **900** s).                                            |
-| **yellow**| Staleness `≥` `yellow_seconds` **and** `<` `red_seconds` (default **300** s ≤ stale < 900 s).          |
+| **red**   | Staleness (seconds) `>=` `red_seconds` (default **900** s).                                            |
+| **yellow**| Staleness `>=` `yellow_seconds` **and** `<` `red_seconds` (default **300** s <= stale < 900 s).          |
 | **ok**    | Staleness `<` `yellow_seconds`.                                                                        |
 
 *Staleness* is calculated as `now_ts - last_heartbeat_ts`; when a task has
@@ -39,6 +39,10 @@ never sent a heartbeat (`last_heartbeat_ts` is `None`), staleness is
 `now_ts - claimed_ts`. A task that never progressed is reported with kind
 `never_progressed`, so "claimed but silent" is distinguishable from
 `stalled_after_progress`.
+
+Ordering convention: `last_heartbeat_ts` may be earlier than `claimed_ts`
+(for example the task was re-claimed after its last heartbeat); no ordering
+is enforced between the two timestamps.
 
 An empty ledger is not success: `grade_ledger([])` returns verdict `empty`
 with the note `empty ledger is not success`.
@@ -74,5 +78,5 @@ Custom thresholds via `config_from_dict({"yellow_seconds": 120,
 
 ```sh
 python3 -m unittest discover -s tests
-# 31 tests, all passing
+# 49 tests, all passing
 ```
